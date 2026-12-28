@@ -1677,6 +1677,9 @@ body.kh32-windy #kh154Time,body.kh32-windy #kh154Play,body.kh32-windy #kh154Date
 #kh32Load{flex:0 0 auto;padding:8px 12px!important}
 #kh32Controls .kh32Note{font-size:10px;color:#a9c7db;line-height:1.4;margin-top:5px}
 #kh32Controls .kh32Note a{color:#a6e4fc}
+</style><style id="kh19Style">
+#kh19Compare{position:absolute;top:62px;right:12px;z-index:1200;width:min(300px,calc(100% - 24px));padding:8px;border:1px solid #5e9db5;border-radius:12px;background:#0b293b;color:#fff;font-size:12px;box-shadow:0 4px 14px #0005;direction:rtl}
+#kh19Compare[hidden]{display:none!important}#kh19Compare .kh19row{display:flex;align-items:center;justify-content:space-between;gap:5px;margin-bottom:5px}#kh19Compare button{background:#153c52;color:white;border:1px solid #49778c;border-radius:7px;padding:6px;min-height:32px;font-weight:bold;cursor:pointer}#kh19Compare [data-cmp]{flex:1;font-size:12px}#kh19Compare [aria-pressed="true"]{background:#167a9d;border-color:#a7e8ff}#kh19Compare #kh19Exit{min-width:32px}#kh19Compare .kh19hint{font-size:10px;color:#b6d1df}#kh19Compare a{color:#86def9;font-size:11px}#kh19Time{font-size:11px;min-height:16px}
 </style></head>
 <body>
 <div class="app">
@@ -2509,8 +2512,9 @@ function kh23SatelliteTimes(dim,feed){
  }
  return [...new Set(out)].sort((a,b)=>a-b);
 }
-window.KHABM_DEFAULT_SOURCE='pirate';
+window.KHABM_DEFAULT_SOURCE='rv';
 window.KHABM143_SOURCE=window.KHABM_DEFAULT_SOURCE;
+window.KHABM18_AUTO=false;window.KHABM18_REASON='';window.KHABM19_COMPARE=null;
 function kh161RadarInRegion(key,center){
  const bounds=window.KHABM143_FEEDS[key]?.bounds;
  if(!bounds)return true;
@@ -2679,8 +2683,34 @@ async function kh24TaiwanFrames(feed){
  }
  return [...kh24TaiwanCache.values()].sort((a,b)=>a.time-b.time);
 }
-async function initRadar(automatic=false){
- const id=++khabm143Request,key=window.KHABM143_SOURCE,feed=window.KHABM143_FEEDS[key];
+// Auto selects a fresh composite only when the map center has reported radar coverage.
+let kh18Manifest=null;
+async function kh18FreshRV(){
+ if(kh18Manifest&&Date.now()-kh18Manifest.at<60000)return kh18Manifest.data;
+ const r=await fetch(window.KHABM143_FEEDS.rv.url,{cache:'no-store',signal:AbortSignal.timeout(8000)});
+ if(!r.ok)throw Error('RainViewer manifest HTTP '+r.status);
+ const data=await r.json();kh18Manifest={at:Date.now(),data};return data;
+}
+async function initRadar(automatic=false,skipAuto=false){
+ const id=++khabm143Request,startKey=window.KHABM143_SOURCE;
+ let prefetched=null;
+ if(!skipAuto&&window.KHABM18_AUTO&&['rv','pirate'].includes(startKey)&&map&&!document.body.matches('.kh161-forecast,.kh161-model,.kh183-nordic')){
+  let selected='pirate',reason='الرادار المركب غير متحقق عند مركز الخريطة؛ قد يكون البديل تقديراً فضائياً';
+  try{
+   const coverage=await kh160Coverage(map.getCenter(),'rv');
+   if(coverage==='مركز الخريطة داخل قناع التغطية'){
+    const d=await kh18FreshRV(),now=Date.now()/1000;
+    const fresh=(d.radar?.past||[]).filter(f=>Number.isFinite(f.time)&&typeof f.path==='string'&&f.time<=now+120).sort((a,b)=>b.time-a.time)[0];
+    if(d.host&&fresh&&now-fresh.time<=1800){selected='rv';prefetched=d;reason='قناع التغطية يشمل مركز الخريطة • أحدث إطار مركب خلال 30 دقيقة';}
+    else reason='إطار RainViewer غير حديث؛ البديل قد يكون تقديراً فضائياً';
+   }
+  }catch(e){reason='تعذر التحقق من RainViewer؛ البديل قد يكون تقديراً فضائياً';}
+  if(id!==khabm143Request||startKey!==window.KHABM143_SOURCE||!window.KHABM18_AUTO)return;
+  if(automatic&&(radarTimer||(timeline.length&&radarIndex!==timeline.length-1)||document.body.matches('.kh161-forecast,.kh161-model,.kh183-nordic')))return;
+  window.KHABM143_SOURCE=selected;window.KHABM18_REASON=reason;
+  window.KHABM18_UI?.();
+ }
+ const key=window.KHABM143_SOURCE,feed=window.KHABM143_FEEDS[key];
  kh24AutoRefreshAt=Date.now();
  const retain=automatic===true&&!!feed&&kh24LastRadarKey===key&&timeline.length>0&&!!radarLayer;
  const oldLatest=retain?timeline[timeline.length-1].time:null;
@@ -2715,20 +2745,25 @@ async function initRadar(automatic=false){
    const d=JSON.parse(await kh148RequestText(feed.url+'targetTimes_N1.json'));
    list=d.filter(x=>x.elements?.includes('hrpns')&&x.basetime===x.validtime).map(x=>({time:kh148JmaStamp(x.validtime),path:feed.url+x.basetime+'/none/'+x.validtime+'/surf/hrpns/{z}/{x}/{y}.png',type:'radar'}));
   }else{
-   const d=JSON.parse(await kh148RequestText(feed.url));nextRadarHost=d.host;
+   const d=(window.KHABM19_COMPARE?.data?.[key])||prefetched||JSON.parse(await kh148RequestText(feed.url));nextRadarHost=d.host;
    list=(d.radar?.past||[]).filter(f=>Number.isFinite(f.time)&&typeof f.path==='string').map(f=>({time:f.time,type:'radar',path:f.path}));
   }
   if(id!==khabm143Request||key!==window.KHABM143_SOURCE)return;
-  const nextTimeline=list.filter(f=>Number.isFinite(f.time)&&f.time<=Date.now()/1000+120).sort((a,b)=>a.time-b.time);
+  const comparison=window.KHABM19_COMPARE;
+  const nextTimeline=list.filter(f=>Number.isFinite(f.time)&&f.time<=Date.now()/1000+120&&(!comparison||!['rv','pirate'].includes(key)||comparison.times.has(f.time))).sort((a,b)=>a.time-b.time);
   if(!nextTimeline.length)throw Error('No dated frames');
   if(retain&&(radarTimer||radarIndex!==timeline.length-1||document.body.matches('.kh161-forecast,.kh161-model,.kh183-nordic')))return;
   if(retain&&nextTimeline[nextTimeline.length-1].time===oldLatest&&!/تعذر|تعذرت|قديم/.test($('kh160RadarStatus').textContent))return;
   radarHost=nextRadarHost;timeline=nextTimeline;kh24LastRadarKey=key;
-  document.body.classList.add('kh164-frame-ready');radarIndex=timeline.length-1;$('radarRange').max=radarIndex;$('radarRange').value=radarIndex;kh148Bar(feed);
-  $('radarPlayer').style.display='block';await showPrecipFrame(radarIndex);
+  document.body.classList.add('kh164-frame-ready');radarIndex=timeline.length-1;$('radarRange').max=radarIndex;if(comparison&&['rv','pirate'].includes(key)){const exact=timeline.findIndex(f=>f.time===comparison.time);if(exact<0)throw Error('No identical timestamp');radarIndex=exact;} $('radarRange').value=radarIndex;kh148Bar(feed);
+  $('radarPlayer').style.display='block';const loaded=await showPrecipFrame(radarIndex);
+  if(loaded===false&&id===khabm143Request&&key==='rv'&&window.KHABM18_AUTO&&!radarTimer&&radarIndex===timeline.length-1){
+   window.KHABM18_REASON='تعذر تحميل صور RainViewer؛ البديل قد يكون تقديراً فضائياً';window.KHABM143_SOURCE='pirate';window.KHABM18_UI?.();return initRadar(false,true);
+  }
  }catch(e){
   if(id!==khabm143Request||key!==window.KHABM143_SOURCE)return;
   console.warn('Radar fetch failed:',key,e?.message);
+  if(key==='rv'&&window.KHABM18_AUTO){window.KHABM18_REASON='تعذر جلب RainViewer؛ البديل قد يكون تقديراً فضائياً';window.KHABM143_SOURCE='pirate';window.KHABM18_UI?.();return initRadar(false,true);}
   if(retain){const last=timeline[radarIndex];if(last)kh160State('آخر إطار محفوظ • عمره '+kh166Elapsed(Date.now()/1000-last.time)+' • تعذر جلب تحديث جديد');return;}
   $('khabmRadarCaptionV146').textContent=feed.ui+' • تعذر جلب الدورات';
  kh160ResetBar('بيانات غير متاحة الآن — لم يُحمّل أي إطار');
@@ -2747,8 +2782,9 @@ function kh148Legend(key){
   const info=document.createElement('span');info.style.cssText='font-size:10px;display:block;text-align:center';info.textContent=key==='satdust'?'RGB: مؤشر الغبار، لا تركيز سطحي':key==='satli'?'مساحات ومضات خلال 5 دقائق':'صور سحب فعلية';special.append(info);return;
  }
  if(key==='rv'||key==='pirate'){
-  title.textContent=key==='rv'?'انعكاسية الرادار (dBZ)':'رادار / تقدير هطول فضائي (LibreWXR)';
-  grad.className='grad radar-grad';grad.style.background='linear-gradient(to right,#88ddee,#00a3e0,#0077aa,#005588,#ffee00,#ffaa00,#ff4400,#c10000,#ffaaff,#ff77ff,#ffffff)';ticks.innerHTML='<span>15 dBZ</span><span>25</span><span>35</span><span>45</span><span>55</span><span>65</span>';return;
+  title.textContent=key==='rv'?'انعكاسية الرادار • ألوان RainViewer الأصلية':'LibreWXR • قد يتضمن تقديراً فضائياً؛ ليس قياساً أرضياً مؤكداً';
+  grad.style.display='none';ticks.style.display='none';
+  const a=document.createElement('a');a.href=key==='rv'?'https://www.rainviewer.com/api/color-schemes.html':'https://pirateweather.net/';a.target='_blank';a.rel='noopener noreferrer';a.textContent=key==='rv'?'سلم الانعكاسية الأصلي (dBZ) ↗':'معلومات المصدر ↗';a.style.cssText='display:block;text-align:center;color:#bde8ff;font-size:10px';special.append(a);return;
  }
  function imageLegend(url,label){grad.style.display='none';ticks.style.display='none';const img=document.createElement('img');img.src=url;img.alt=label;img.style.cssText='max-height:150px;max-width:100%;background:white;border-radius:3px;display:block;margin:auto';img.hidden=true;img.style.display='none';special.append(img);const button=document.createElement('button');button.type='button';button.className='khOfficialLegendButton';button.textContent='مفتاح الألوان ⓘ';button.addEventListener('click',()=>document.getElementById('kh171RadarDetails')?.click());special.append(button);img.onerror=()=>{special.textContent='مفتاح المزود غير متاح الآن';};}
  if(key==='imerg'){
@@ -2793,6 +2829,7 @@ async function showPrecipFrame(i){
  const frameReq=++khNeaFrameReq,feedReq=khabm143Request;
  radarIndex=Math.max(0,Math.min(i,timeline.length-1));$('radarRange').value=radarIndex;
  const key=window.KHABM143_SOURCE,feed=window.KHABM143_FEEDS[key],f=timeline[radarIndex];if(!feed||!f)return;
+ if(window.KHABM19_COMPARE&&['rv','pirate'].includes(key)){window.KHABM19_COMPARE.time=f.time;window.KHABM19_SYNC?.();}
  clearPrecipLayers();kh148Legend(key);$('radarTime').textContent=fmtTime(f.time);
  const tm=new Date(f.time*1000).toLocaleString('ar-SA',{timeZone:'Asia/Riyadh',calendar:'gregory',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
  const type=feed.satellite?'رصد فضائي':key==='imerg'?'تقدير فضائي / 30 د':key==='eumrain'?'تقديرات فضائية':key==='pirate'?'رادار / تقدير':'رصد';
@@ -2800,12 +2837,12 @@ async function showPrecipFrame(i){
  $('radarSource').textContent=type+' • '+feed.ui;
  const baseStatus=feed.satellite?'إطار '+(radarIndex+1)+' / '+timeline.length+' • عمر الصورة '+kh166Elapsed(Date.now()/1000-f.time):key==='imerg'?(radarIndex===timeline.length-1?'آخر تقدير منشور':'إطار '+(radarIndex+1)+' من '+timeline.length)+' • عمر الإطار '+kh166Elapsed(Date.now()/1000-f.time):radarIndex===timeline.length-1?(Date.now()/1000-f.time>3600?'آخر إطار قديم':'آخر إطار متاح'):'إطار '+(radarIndex+1)+' من '+timeline.length;
  let coverageStatus='',tileStatus='جارٍ تحميل الصور';
- function updateStatus(){if(radarLayer===current)kh160State([baseStatus,coverageStatus,tileStatus].filter(Boolean).join(' • '));}
+ function updateStatus(){if(radarLayer===current)kh160State([baseStatus,coverageStatus,tileStatus,window.KHABM18_AUTO&&['rv','pirate'].includes(key)?window.KHABM18_REASON:''].filter(Boolean).join(' • '));}
  kh160State(baseStatus+' • '+tileStatus);
  const bounded=feed.bounds?L.latLngBounds(feed.bounds):null;let fmiGrid=null;
  if(bounded&&!bounded.intersects(map.getBounds()))coverageStatus='الخريطة خارج نطاق المصدر';
  window.KHABM143_LIGHTNING?.(f.time+(key==='satli'?300:0),'radar');
- const common={opacity:feed.satellite?(key==='satli'?.96:.78):.76,maxZoom:20,keepBuffer:2,updateWhenZooming:false,updateWhenIdle:true,zIndex:450,attribution:feed.attribution};
+ const common={opacity:feed.satellite?(key==='satli'?.96:.78):(key==='pirate'||key==='rv'?.96:.76),maxZoom:20,keepBuffer:2,updateWhenZooming:false,updateWhenIdle:true,zIndex:450,attribution:feed.attribution};
  if(bounded)common.bounds=bounded;
  if(feed.kind==='fmi'){
   try{
@@ -2841,7 +2878,7 @@ async function showPrecipFrame(i){
  }else if(feed.kind==='jma'){
   radarLayer=L.tileLayer(f.path,{...common,maxNativeZoom:10});
  }else{
-  radarLayer=L.tileLayer(radarHost+f.path+'/256/{z}/{x}/{y}/2/1_0.png',{...common,maxNativeZoom:feed.native});
+  radarLayer=L.tileLayer(radarHost+f.path+'/256/{z}/{x}/{y}/2/1_0.png',{...common,maxNativeZoom:window.KHABM19_COMPARE?Math.min(7,feed.native):feed.native,className:'kh16-radar-image'});
  }
  const current=radarLayer;let success=0,err=0,frameOutcome=null;
  if(feed.satellite||['boundedwms','nea','cwa','mrms'].includes(feed.kind)){
@@ -2980,7 +3017,7 @@ $('radarRange').oninput=async e=>{
 let kh24AutoRefreshBusy=false,kh24AutoRefreshAt=Date.now(),kh24LastRadarKey='';
 async function kh24RefreshLatest(){
  const body=document.body,key=window.KHABM143_SOURCE;
- if(document.hidden||!map||!window.KHABM143_FEEDS[key]||radarTimer||kh24AutoRefreshBusy||body.matches('.kh161-forecast,.kh161-model,.kh183-nordic')||(timeline.length&&radarIndex!==timeline.length-1)||Date.now()-kh24AutoRefreshAt<180000)return;
+ if(window.KHABM19_COMPARE||document.hidden||!map||!window.KHABM143_FEEDS[key]||radarTimer||kh24AutoRefreshBusy||body.matches('.kh161-forecast,.kh161-model,.kh183-nordic')||(timeline.length&&radarIndex!==timeline.length-1)||Date.now()-kh24AutoRefreshAt<180000)return;
  kh24AutoRefreshBusy=true;kh24AutoRefreshAt=Date.now();
  try{await initRadar(true);}finally{kh24AutoRefreshBusy=false;}
 }
@@ -5762,6 +5799,9 @@ body.kh161-forecast #precipLegend,body.kh161-model #precipLegend,body.kh161-rada
  const mapBorders=L.geoJSON(borders,{style:{color:'#ffffff',weight:1,opacity:.65,fill:false,interactive:false},pane:'overlayPane'});
  const credit='Places © <a href="https://www.geonames.org/">GeoNames</a> (CC BY 4.0)';const osmCredit='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> (ODbL; Geofabrik 26/12/2026)';
  let group=null, detailReady=false, detailPending=null, detailRetryAt=0;
+  const kh16ArabicNames={"Sulţānah": "سلطانة", "Taymā’": "تيماء", "Al Khafjī": "الخفجي", "Afif": "عفيف", "Ad Dawādimī": "الدوادمي", "Ḥawṭah Banī Tamīm": "حوطة بني تميم", "Turabah": "تربة", "Tanūmah": "تنومة", "Laylá": "ليلى", "Al Khurmah": "الخرمة", "‘Ushayrah": "عشيرة", "Shu‘ayr": "شعير", "Al Muwayh": "المويه", "Al Ḩafāyir": "الحفائر", "Raḑwān": "رضوان", "Z̧alim": "ظلم", "‘Ukāz̧": "عكاظ", "Al ‘Aqīq": "العقيق", "Ḩaql": "حقل"};
+  const kh16Name=r=>kh16ArabicNames[r[2]]||r[2];
+  const kh16Arabic=r=>/[\u0600-\u06ff]/.test(kh16Name(r));
  // The home map uses only the same low-zoom labels as before. Local details
  // are downloaded once on the first detailed view, not at initial startup.
  function loadDetail(){
@@ -5792,7 +5832,7 @@ body.kh161-forecast #precipLegend,body.kh161-model #precipLegend,body.kh161-rada
   let rows=places;
   if(z>=8){
    const focus=b.getCenter(),dist=r=>(r[0]-focus.lat)**2+(r[1]-focus.lng)**2,vis=r=>b.contains([r[0],r[1]]);
-   const priority=(a,b)=>a[3]-b[3]||dist(a)-dist(b);
+   const priority=(a,b)=>a[3]-b[3]||Number(kh16Arabic(b))-Number(kh16Arabic(a))||dist(a)-dist(b);
    const towns=[...osmPlaces.filter(r=>r[4]==='P'&&vis(r)),...places.filter(r=>r[4]==='P'&&vis(r))].sort(priority);
    const terrain=[...osmPlaces.filter(r=>r[4]!=='P'&&vis(r)),...places.filter(r=>r[4]!=='P'&&vis(r)),...extraTerrain.filter(vis)];
    const rankTerrain=(a,b)=>(/^[\u0600-\u06ff]/.test(b[2])?1:0)-(/^[\u0600-\u06ff]/.test(a[2])?1:0)||a[3]-b[3]||dist(a)-dist(b);
@@ -5809,7 +5849,7 @@ body.kh161-forecast #precipLegend,body.kh161-model #precipLegend,body.kh161-rada
   const usedNames=new Set(),categoryCounts={P:0,T:0,H:0};
   const categoryLimits=z===8?{P:30,T:8,H:8}:z===9?{P:40,T:12,H:12}:{P:100,T:100,H:100};
   for(const row of rows){
-   const [lat,lon,name,rank,type]=row;
+   const [lat,lon,originalName,rank,type]=row;const name=kh16Name(row);
    if(name==='الصلحانية')continue;
    if((z<=4&&rank>1)||(z<=5&&rank>2)||(z===6&&rank>3)||(z===7&&rank>4)||(type==='P'&&z===8&&rank>5)||(type==='P'&&z===9&&rank>6)||(type!=='P'&&(z<8||z===8&&rank>7))||!b.contains([lat,lon]))continue;
    const nameKey=type+':'+name.replace(/[\u064b-\u065f\u0640]/g,'').trim().toLowerCase();
@@ -6734,7 +6774,7 @@ body.kh161-forecast .app footer .notice,body.kh161-forecast .app footer .notice 
     current.on('loading',()=>{if((isLI?lightning:cloud)!==current)return;ok=0;err=0;current.setOpacity(0);if(isLI){lightningTime='';lightningStatus='جار تحميل مساحات الومضات';}else{cloudTime='';cloudStatus='جار تحميل السحب';}syncInfo();});
     current.on('tileload',()=>ok++);
     current.on('tileerror',()=>{if((isLI?lightning:cloud)!==current)return;++err;current.setOpacity(0);if(isLI){lightningTime='';lightningStatus='تعذر تحميل بعض صور البرق';}else{cloudTime='';cloudStatus='تعذر تحميل بعض صور السحب';}syncInfo();});
-    current.on('load',()=>{if(isLI&&lightning===current){lightningTime=ok&&!err?stamp:'';current.setOpacity(lightningTime?.95:0);lightningStatus=lightningTime?kh165SatLabel(true,t,target):'تعذر تحميل البرق';}else if(!isLI&&cloud===current){cloudTime=ok?stamp:'';current.setOpacity(cloudTime?(cloudProduct==='rgb_geocolour'?.68:.65):0);cloudStatus=cloudTime?kh165SatLabel(false,t,target)+(err?' • سحب جزئية؛ بعض الصور لم تصل':''):'تعذر تحميل صور السحب';}syncInfo();});
+    current.on('load',()=>{if(isLI&&lightning===current){lightningTime=ok&&!err?stamp:'';current.setOpacity(lightningTime?.95:0);lightningStatus=lightningTime?kh165SatLabel(true,t,target):'تعذر تحميل البرق';}else if(!isLI&&cloud===current){cloudTime=ok?stamp:'';current.setOpacity(cloudTime?(cloudProduct==='rgb_geocolour'?.57:.65):0);cloudStatus=cloudTime?kh165SatLabel(false,t,target)+(err?' • سحب جزئية؛ بعض الصور لم تصل':''):'تعذر تحميل صور السحب';}syncInfo();});
     current.addTo(m);
    }
    satFailed=false;syncInfo();
@@ -6745,7 +6785,7 @@ body.kh161-forecast .app footer .notice,body.kh161-forecast .app footer .notice 
  window.KHABM143_LIGHTNING=lightningFrame;
 
  const popup=document.createElement('div');popup.id='khabmV143';popup.hidden=true;
- popup.innerHTML='<div class="v143-card" role="region" aria-labelledby="khabmV143Title"><div class="v143-head"><strong id="khabmV143Title">الخرائط والرادارات</strong><button type="button" id="khabmV143Close" aria-label="إغلاق">×</button></div><div class="v143-body"><section id="v143Bases"><div class="v143-grid">'+Object.entries(basemaps).filter(([k])=>k!=='hybrid'||hybridKey).map(([k,v])=>'<button type="button" data-v143-base="'+k+'">'+v[0]+(k==='hybrid'&&!hybridKey?' · يتطلب مفتاحًا':'')+'</button>').join('')+'<button type="button" id="kh156OpenGlobe">الكرة الأرضية 3D • تجريبي</button></div></section><section id="v143Radars"><h3>السعودية والعالم • على خريطتنا</h3><div class="v143-grid"><button type="button" data-v143-radar="pirate">LibreWXR • رادار / تقدير مطر</button><button type="button" data-v143-radar="rv">RainViewer • رادار مركّب</button><button type="button" data-v143-radar="eumrain">EUMETSAT • تقدير فضائي</button><button type="button" data-v143-radar="imerg">NASA IMERG • تقدير نصف ساعي مؤخر</button><button type="button" data-v143-radar="off">إخفاء الرادار</button></div><p class="v143-note">تختلف التغطية حسب المصدر؛ التقدير الفضائي ليس رادارًا أرضيًا. NASA IMERG يصل بتأخر عدة ساعات؛ يظهر وقت الإطار الفعلي.</p><h3 id="kh184RegionalTitle">رادارات المنطقة المعروضة</h3><div class="v143-grid" id="kh184RegionalRadars"><button type="button" data-v143-radar="ca">GeoMet • كندا</button><button type="button" data-v143-radar="jma">JMA • اليابان</button><button type="button" data-v143-radar="mrms">NOAA NWS • الولايات المتحدة</button><button type="button" data-v143-radar="dwd">DWD • ألمانيا</button><button type="button" data-v143-radar="knmi">KNMI • هولندا</button><button type="button" data-v143-radar="nea">NEA • سنغافورة</button><button type="button" data-v143-radar="fmi">FMI • فنلندا</button><button type="button" data-v143-radar="cwa">CWA • تايوان</button></div><details id="kh24RegionPicker"><summary>رادارات العالم • الانتقال إلى نطاق التغطية</summary><div class="v143-grid" id="kh24JumpGrid"><button type="button" data-kh24-jump="ca">GeoMet • كندا</button><button type="button" data-kh24-jump="mrms">NOAA NWS • أمريكا</button><button type="button" data-kh24-jump="jma">JMA • اليابان</button><button type="button" data-kh24-jump="dwd">DWD • ألمانيا</button><button type="button" data-kh24-jump="knmi">KNMI • هولندا</button><button type="button" data-kh24-jump="nea">NEA • سنغافورة</button><button type="button" data-kh24-jump="fmi">FMI • فنلندا</button><button type="button" data-kh24-jump="cwa">CWA • تايوان</button></div><p class="v143-note">هذه المصادر إقليمية؛ عند اختيارها تنتقل الخريطة نفسها إلى المنطقة. لا تغطي السعودية.</p></details><details><summary>المصدر الرسمي</summary><p class="v143-note"><a target="_blank" rel="noopener" href="https://www.ncm.gov.sa/">المركز الوطني للأرصاد ↗</a> • فتح الموقع الرسمي.</p></details></section><section id="v143Layers"><h3>الرصد المباشر</h3><div class="v143-grid"><button type="button" id="v144Rain">الهطول المرصود</button><button id="khabmV143LI" type="button">⚡ البرق المرصود</button><button type="button" id="kh148Cloud">☁ السحب مع الرادار</button><button type="button" data-kh23-sat="satcloud">السحب • حركة 6 / 24 ساعة</button><button type="button" data-kh23-sat="satdust">الغبار المرصود • حركة 6 / 24 ساعة</button><button type="button" data-kh23-sat="satli">البرق • حركة 6 / 24 ساعة</button></div><label for="kh161CloudProduct" style="display:block;margin-top:6px;font-size:11px">عرض السحب</label><select id="kh161CloudProduct" style="width:100%;background:#153144;color:#e8f8ff;border:1px solid #426675;border-radius:8px;padding:8px"><option value="rgb_geocolour">صور طبيعية</option><option value="rgb_cloudtype">نوع السحب</option><option value="rgb_cloudphase">طور السحب (ماء / جليد)</option></select><h3>عناصر الطقس الآن • بيانات النماذج</h3><div class="v143-grid"><button type="button" data-kh161-grid="temp">درجة الحرارة</button><button type="button" data-kh161-grid="humidity">الرطوبة</button><button type="button" data-kh161-grid="pressure">الضغط السطحي</button><button type="button" data-kh161-grid="dewpoint">نقطة الندى</button><button type="button" data-kh161-grid="cloud">نسبة الغطاء السحابي</button><button type="button" data-kh161-grid="wind">الرياح السطحية</button><button type="button" data-kh161-grid="dust">الغبار • CAMS</button></div><h3>الطبقات العليا • حرارة ورياح</h3><div class="v143-grid"><button type="button" data-kh161-grid="850">850 hPa</button><button type="button" data-kh161-grid="700">700 hPa</button><button type="button" data-kh161-grid="500">500 hPa</button><button type="button" data-kh161-grid="300">300 hPa</button></div><label for="kh151LightningSource" style="display:block;margin:10px 0 4px;color:#c0e7ed">مصدر البرق</label><select id="kh151LightningSource" style="width:100%;padding:9px;background:#153144;color:#e8f8ff;border:1px solid #426675;border-radius:8px"><option value="auto">تلقائي بحسب المنطقة</option><option value="eum">EUMETSAT • رصد فضائي</option><option value="live19">NOAA GOES-East</option><option value="live18">NOAA GOES-West</option><option value="liveall">NOAA GOES-East + West</option></select><p id="kh152LiveState" role="status" style="font-size:11px;color:#aad8df"></p><p id="kh163LiStatus" role="status" style="font-size:11px;color:#aad8df"></p><p id="kh163CloudStatus" style="font-size:11px;color:#aad8df"></p><div id="kh151SampleControls" hidden><p id="kh151SampleDetail"></p><input id="kh151SampleTime" type="range"><button id="kh151ShowEast"></button><button id="kh151ShowWest"></button></div></section><p id="khabmV143State" role="status"></p></div></div>';
+ popup.innerHTML='<div class="v143-card" role="region" aria-labelledby="khabmV143Title"><div class="v143-head"><strong id="khabmV143Title">الخرائط والرادارات</strong><button type="button" id="khabmV143Close" aria-label="إغلاق">×</button></div><div class="v143-body"><section id="v143Bases"><div class="v143-grid">'+Object.entries(basemaps).filter(([k])=>k!=='hybrid'||hybridKey).map(([k,v])=>'<button type="button" data-v143-base="'+k+'">'+v[0]+(k==='hybrid'&&!hybridKey?' · يتطلب مفتاحًا':'')+'</button>').join('')+'<button type="button" id="kh156OpenGlobe">الكرة الأرضية 3D • تجريبي</button></div></section><section id="v143Radars"><h3>السعودية والعالم • على خريطتنا</h3><div class="v143-grid"><button type="button" data-v143-radar="pirate">LibreWXR • رادار / تقدير مطر</button><button type="button" data-v143-radar="rv">RainViewer • رادار مركّب</button><button type="button" data-v143-radar="eumrain">EUMETSAT • تقدير فضائي</button><button type="button" data-v143-radar="imerg">NASA IMERG • تقدير نصف ساعي مؤخر</button><button type="button" data-v143-radar="off">إخفاء الرادار</button></div><p class="v143-note">تختلف التغطية حسب المصدر؛ RainViewer رادار مركّب وLibreWXR قد يعرض تقديراً فضائياً عند غياب الرادار الأرضي. عدم ظهور اللون لا ينفي المطر. NASA IMERG يصل بتأخر عدة ساعات؛ يظهر وقت الإطار الفعلي.</p><h3 id="kh184RegionalTitle">رادارات المنطقة المعروضة</h3><div class="v143-grid" id="kh184RegionalRadars"><button type="button" data-v143-radar="ca">GeoMet • كندا</button><button type="button" data-v143-radar="jma">JMA • اليابان</button><button type="button" data-v143-radar="mrms">NOAA NWS • الولايات المتحدة</button><button type="button" data-v143-radar="dwd">DWD • ألمانيا</button><button type="button" data-v143-radar="knmi">KNMI • هولندا</button><button type="button" data-v143-radar="nea">NEA • سنغافورة</button><button type="button" data-v143-radar="fmi">FMI • فنلندا</button><button type="button" data-v143-radar="cwa">CWA • تايوان</button></div><details id="kh24RegionPicker"><summary>رادارات العالم • الانتقال إلى نطاق التغطية</summary><div class="v143-grid" id="kh24JumpGrid"><button type="button" data-kh24-jump="ca">GeoMet • كندا</button><button type="button" data-kh24-jump="mrms">NOAA NWS • أمريكا</button><button type="button" data-kh24-jump="jma">JMA • اليابان</button><button type="button" data-kh24-jump="dwd">DWD • ألمانيا</button><button type="button" data-kh24-jump="knmi">KNMI • هولندا</button><button type="button" data-kh24-jump="nea">NEA • سنغافورة</button><button type="button" data-kh24-jump="fmi">FMI • فنلندا</button><button type="button" data-kh24-jump="cwa">CWA • تايوان</button></div><p class="v143-note">هذه المصادر إقليمية؛ عند اختيارها تنتقل الخريطة نفسها إلى المنطقة. لا تغطي السعودية.</p></details><details><summary>المصدر الرسمي</summary><p class="v143-note"><a target="_blank" rel="noopener" href="https://www.ncm.gov.sa/">المركز الوطني للأرصاد ↗</a> • فتح الموقع الرسمي.</p></details></section><section id="v143Layers"><h3>الرصد المباشر</h3><div class="v143-grid"><button type="button" id="v144Rain">الهطول المرصود</button><button id="khabmV143LI" type="button">⚡ البرق المرصود</button><button type="button" id="kh148Cloud">☁ السحب مع الرادار</button><button type="button" data-kh23-sat="satcloud">السحب • حركة 6 / 24 ساعة</button><button type="button" data-kh23-sat="satdust">الغبار المرصود • حركة 6 / 24 ساعة</button><button type="button" data-kh23-sat="satli">البرق • حركة 6 / 24 ساعة</button></div><label for="kh161CloudProduct" style="display:block;margin-top:6px;font-size:11px">عرض السحب</label><select id="kh161CloudProduct" style="width:100%;background:#153144;color:#e8f8ff;border:1px solid #426675;border-radius:8px;padding:8px"><option value="rgb_geocolour">صور طبيعية</option><option value="rgb_cloudtype">نوع السحب</option><option value="rgb_cloudphase">طور السحب (ماء / جليد)</option></select><h3>عناصر الطقس الآن • بيانات النماذج</h3><div class="v143-grid"><button type="button" data-kh161-grid="temp">درجة الحرارة</button><button type="button" data-kh161-grid="humidity">الرطوبة</button><button type="button" data-kh161-grid="pressure">الضغط السطحي</button><button type="button" data-kh161-grid="dewpoint">نقطة الندى</button><button type="button" data-kh161-grid="cloud">نسبة الغطاء السحابي</button><button type="button" data-kh161-grid="wind">الرياح السطحية</button><button type="button" data-kh161-grid="dust">الغبار • CAMS</button></div><h3>الطبقات العليا • حرارة ورياح</h3><div class="v143-grid"><button type="button" data-kh161-grid="850">850 hPa</button><button type="button" data-kh161-grid="700">700 hPa</button><button type="button" data-kh161-grid="500">500 hPa</button><button type="button" data-kh161-grid="300">300 hPa</button></div><label for="kh151LightningSource" style="display:block;margin:10px 0 4px;color:#c0e7ed">مصدر البرق</label><select id="kh151LightningSource" style="width:100%;padding:9px;background:#153144;color:#e8f8ff;border:1px solid #426675;border-radius:8px"><option value="auto">تلقائي بحسب المنطقة</option><option value="eum">EUMETSAT • رصد فضائي</option><option value="live19">NOAA GOES-East</option><option value="live18">NOAA GOES-West</option><option value="liveall">NOAA GOES-East + West</option></select><p id="kh152LiveState" role="status" style="font-size:11px;color:#aad8df"></p><p id="kh163LiStatus" role="status" style="font-size:11px;color:#aad8df"></p><p id="kh163CloudStatus" style="font-size:11px;color:#aad8df"></p><div id="kh151SampleControls" hidden><p id="kh151SampleDetail"></p><input id="kh151SampleTime" type="range"><button id="kh151ShowEast"></button><button id="kh151ShowWest"></button></div></section><p id="khabmV143State" role="status"></p></div></div>';
  host.append(popup);
  popup.classList.add("kh179-map-menu");
  $('kh151LightningSource').onchange=()=>{liReq++;liSource=$('kh151LightningSource').value;lightningOn=true;noaaFrameIndex=0;if(lightning){m.removeLayer(lightning);lightning=null;lightningTime='';}const f=timeline[radarIndex];if(f?.type==='forecast'||f?.type==='nowcast'){clearNoaa();}else{sampleUI();}lightningFrame(f?.time,f?.type);updateButtons();syncInfo();};
@@ -6783,7 +6823,48 @@ body.kh161-forecast .app footer .notice,body.kh161-forecast .app footer .notice 
    weatherView='';clearLiveLayer();window.KHABM143_SOURCE=key;updateButtons();syncInfo();
    stopRadar();clearPrecipLayers();initRadar();if(key==='off')lightningFrame(null,'radar');return true;
  }
- m.on('moveend',()=>{if(selectingRadar)return;const key=window.KHABM143_SOURCE;if(!kh161RadarInRegion(key,m.getCenter()))chooseRadar(window.KHABM_DEFAULT_SOURCE);else updateButtons();});
+ let kh18MoveTimer;
+ m.on('moveend',()=>{if(selectingRadar)return;const key=window.KHABM143_SOURCE;if(!kh161RadarInRegion(key,m.getCenter()))chooseRadar(window.KHABM_DEFAULT_SOURCE);else updateButtons();
+ clearTimeout(kh18MoveTimer);if(window.KHABM18_AUTO&&['rv','pirate'].includes(key)&&!radarTimer&&(!timeline.length||radarIndex===timeline.length-1)&&!document.body.matches('.kh161-forecast,.kh161-model,.kh183-nordic')){
+ kh18MoveTimer=setTimeout(()=>{if(window.KHABM18_AUTO&&['rv','pirate'].includes(window.KHABM143_SOURCE)&&!radarTimer&&(!timeline.length||radarIndex===timeline.length-1)&&!document.body.matches('.kh161-forecast,.kh161-model,.kh183-nordic'))initRadar(true);},650);}
+ });
+ const autoRadar=document.createElement('button');autoRadar.type='button';autoRadar.id='kh18AutoRadar';autoRadar.style.cssText='margin:8px 0;width:100%;min-height:42px';autoRadar.textContent='مقارنة الرادارين • نفس التوقيت';$('v143Radars').prepend(autoRadar);
+ const cmp=document.createElement('section');cmp.id='kh19Compare';cmp.hidden=true;cmp.setAttribute('aria-label','مقارنة الرادارين في الموقع نفسه');
+ cmp.innerHTML='<div class="kh19row"><strong>مقارنة متزامنة</strong><button type="button" id="kh19Exit" aria-label="إنهاء المقارنة">×</button></div><div class="kh19row"><button type="button" data-cmp="rv">RainViewer</button><button type="button" data-cmp="pirate">LibreWXR</button></div><div id="kh19Time" role="status">جار التحقق من وقت مشترك</div><div class="kh19hint">نفس الموقع والتوقيت • تبديل دون دمج</div><a href="https://www.yanbuweather.com/pages/RainRadar/" target="_blank" rel="noopener noreferrer">رادار المملكة الأصلي ↗</a>';
+ host.append(cmp);
+ let cmpRun=0,cmpAbort=null;
+ function cmpExit(refresh=false){
+  cmpRun++;cmpAbort?.abort();cmpAbort=null;
+  const was=!!window.KHABM19_COMPARE;window.KHABM19_COMPARE=null;cmp.hidden=true;
+  if(was&&refresh&&['rv','pirate'].includes(window.KHABM143_SOURCE))chooseRadar(window.KHABM143_SOURCE);
+ }
+ window.KHABM19_SYNC=()=>{
+  const c=window.KHABM19_COMPARE;if(!c)return;
+  const t=new Intl.DateTimeFormat('ar-SA',{timeZone:'Asia/Riyadh',calendar:'gregory',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(c.time*1000));
+  $('kh19Time').textContent=t+' • '+c.times.size+' إطار مشترك';
+  cmp.querySelectorAll('[data-cmp]').forEach(b=>{b.disabled=false;b.setAttribute('aria-pressed',String(b.dataset.cmp===window.KHABM143_SOURCE));});
+ };
+ async function cmpOpen(){
+  close();cmpExit();const seq=++cmpRun;cmp.hidden=false;cmp.querySelectorAll('[data-cmp]').forEach(b=>b.disabled=true);
+  $('kh19Time').textContent='جار جلب أوقات المصدرين…';cmpAbort=new AbortController();const controller=cmpAbort;const timer=setTimeout(()=>controller.abort(),14000);
+  try{
+   const pairs=await Promise.all(['rv','pirate'].map(async key=>{const r=await fetch(window.KHABM143_FEEDS[key].url,{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();if(typeof data.host!=='string'||!data.host.startsWith('https://')||!Array.isArray(data.radar?.past))throw Error('invalid');return [key,data];}));
+   if(seq!==cmpRun||cmp.hidden)return;
+   const data=Object.fromEntries(pairs),now=Date.now()/1000;
+   const frames=key=>data[key].radar.past.filter(f=>Number.isFinite(f.time)&&typeof f.path==='string'&&f.time<=now+120&&f.time>=now-7200).map(f=>f.time);
+   const other=new Set(frames('pirate')),times=new Set(frames('rv').filter(t=>other.has(t)));
+   if(!times.size)throw Error('no common timestamp');
+   const current=timeline[radarIndex]?.time;window.KHABM19_COMPARE={data,times,time:times.has(current)?current:Math.max(...times)};
+   window.KHABM18_AUTO=false;window.KHABM18_REASON='';chooseRadar(['rv','pirate'].includes(window.KHABM143_SOURCE)?window.KHABM143_SOURCE:'rv');window.KHABM19_SYNC();
+  }catch(e){if(seq===cmpRun&&!cmp.hidden)$('kh19Time').textContent='تعذر إيجاد إطار مشترك الآن؛ أغلق المقارنة وأعد المحاولة';}finally{clearTimeout(timer);}
+ }
+ autoRadar.onclick=cmpOpen;
+ $('kh19Exit').onclick=()=>cmpExit(true);
+ cmp.querySelectorAll('[data-cmp]').forEach(b=>b.onclick=()=>{if(!window.KHABM19_COMPARE||b.dataset.cmp===window.KHABM143_SOURCE)return;stopRadar();chooseRadar(b.dataset.cmp);window.KHABM19_SYNC();});
+ window.KHABM18_UI=()=>{updateButtons();syncInfo();};
+ function manualRadar(key){cmpExit();window.KHABM18_AUTO=false;if(chooseRadar(key)){window.KHABM18_UI();return true;}window.KHABM18_UI();return false;}
+ document.addEventListener('click',e=>{if(!cmp.hidden&&e.target.closest('#approvedTopControlsV112 .models,#quickModelsV144,#v144Rain'))cmpExit();},true);
+ new MutationObserver(()=>{if(!cmp.hidden&&document.body.matches('.kh161-forecast,.kh161-model,.kh183-nordic'))cmpExit();}).observe(document.body,{attributes:true,attributeFilter:['class']});
 
  function open(v){
   if(!popup.hidden&&activeMenu===v){close();return;}
@@ -6882,14 +6963,14 @@ body.kh161-forecast .app footer .notice,body.kh161-forecast .app footer .notice 
  const baseNames={sat:'فضائية طبيعية',relief:'طبوغرافية',gray:'رادار رمادي',street:'مدن وطرق',dark:'جغرافية',hybrid:'فضائية وأسماء'};
  popup.querySelectorAll('[data-v143-base]').forEach(b=>{b.title=b.textContent;b.textContent=baseNames[b.dataset.v143Base]||b.textContent;b.onclick=()=>changeBase(b.dataset.v143Base);});
  $('kh156OpenGlobe').textContent='كرة أرضية 3D';
- popup.querySelectorAll('[data-v143-radar]').forEach(b=>b.onclick=()=>{if(chooseRadar(b.dataset.v143Radar))close();});
+ popup.querySelectorAll('[data-v143-radar]').forEach(b=>b.onclick=()=>{if(manualRadar(b.dataset.v143Radar))close();});
  const kh24Regions={dwd:[51,10,6],ca:[53,-103,5],mrms:[39,-97,5],jma:[36.4,138.2,5],knmi:[52.1,5.3,7],nea:[1.35,103.8,7],fmi:[63,26,5],cwa:[23.5,121,6]};
- popup.querySelectorAll('[data-kh24-jump]').forEach(b=>b.onclick=()=>{const key=b.dataset.kh24Jump,[lat,lon,z]=kh24Regions[key];selectingRadar=true;try{m.setView([lat,lon],z,{animate:false});if(chooseRadar(key))close();}finally{selectingRadar=false;}});
+ popup.querySelectorAll('[data-kh24-jump]').forEach(b=>b.onclick=()=>{const key=b.dataset.kh24Jump,[lat,lon,z]=kh24Regions[key];selectingRadar=true;try{m.setView([lat,lon],z,{animate:false});if(manualRadar(key))close();}finally{selectingRadar=false;}});
 
- popup.querySelectorAll('[data-kh23-sat]').forEach(b=>b.onclick=()=>{if(chooseRadar(b.dataset.kh23Sat))close();});$('kh148Cloud').onclick=toggleCloud;$('kh161CloudProduct').onchange=()=>{cloudProduct=$('kh161CloudProduct').value;if(cloud)m.removeLayer(cloud);cloud=null;cloudTime='';cloudOn=true;const f=timeline[radarIndex];lightningFrame(f?.time,f?.type);updateButtons();syncInfo();close();};
+ popup.querySelectorAll('[data-kh23-sat]').forEach(b=>b.onclick=()=>{if(manualRadar(b.dataset.kh23Sat))close();});$('kh148Cloud').onclick=toggleCloud;$('kh161CloudProduct').onchange=()=>{cloudProduct=$('kh161CloudProduct').value;if(cloud)m.removeLayer(cloud);cloud=null;cloudTime='';cloudOn=true;const f=timeline[radarIndex];lightningFrame(f?.time,f?.type);updateButtons();syncInfo();close();};
  $('v144Rain').onclick=()=>{
  const previous=window.KHABM143_SOURCE;
- if(previous==='off'||weatherView){chooseRadar(window.KHABM_DEFAULT_SOURCE);}
+ if(previous==='off'||weatherView){window.KHABM18_AUTO=false;cmpExit();chooseRadar(window.KHABM_DEFAULT_SOURCE);window.KHABM18_UI();}
  else{chooseRadar('off');}
  updateButtons();syncInfo();close();
  };
@@ -8529,17 +8610,17 @@ body.kh164-frame-ready:not(.kh161-model):not(.kh161-forecast):not(.kh161-radar-o
  const $=id=>document.getElementById(id),cap=$('khabmRadarCaptionV146'),status=$('kh160RadarStatus'),radarTime=$('radarTime'),chip=$('kh171State'),dialog=$('kh171Dialog');
  if(!cap||!status||!chip)return;
  function update(){
-  const full=cap.textContent||'',st=status.textContent||'',p=full.split('•').map(x=>x.trim()),
+  const full=cap.textContent||'',st=(status.textContent||'').split(' • '+window.KHABM18_REASON)[0],p=full.split('•').map(x=>x.trim()),
    time=p.find(x=>/[\d٠-٩]{1,2}:[\d٠-٩]{2}/.test(x))||((radarTime.textContent||'').trim()!=='—'?radarTime.textContent.trim():''),
    key=window.KHABM143_SOURCE||window.KHABM_DEFAULT_SOURCE;
-  const short={pirate:'LibreWXR',rv:'RainViewer',imerg:'IMERG',eumrain:'EUMETSAT',ca:'GeoMet',dwd:'DWD',iem:'NEXRAD',mrms:'NOAA NWS',jma:'JMA',knmi:'KNMI',nea:'NEA',fmi:'FMI',cwa:'CWA',satdust:'EUMETSAT • الغبار',satcloud:'EUMETSAT • السحب',satli:'EUMETSAT • البرق'};
+  const short={pirate:'LibreWXR • تقدير محتمل',rv:'RainViewer • مركب',imerg:'IMERG',eumrain:'EUMETSAT',ca:'GeoMet',dwd:'DWD',iem:'NEXRAD',mrms:'NOAA NWS',jma:'JMA',knmi:'KNMI',nea:'NEA',fmi:'FMI',cwa:'CWA',satdust:'EUMETSAT • الغبار',satcloud:'EUMETSAT • السحب',satli:'EUMETSAT • البرق'};
   $('kh171Source').textContent=short[key]||p[0]||'الهطول';
   $('kh171FrameTime').textContent=time||'—';
   let brief='—',state='normal';
   if(/جارٍ تحميل الصور|جارٍ إعادة محاولة/.test(st)){brief='تحميل';state='loading';}
   else if(/جزئية|بعض البلاطات/.test(st)){brief='رصد جزئي';state='error';}
   else if(/تعذر|تعذرت|غير متاحة|لم يُحمّل/.test(full+' '+st)){brief='غير متاح';state='error';}
-  else if(/خارج نطاق|خارج التغطية/.test(st)){brief='خارج التغطية';state='error';}
+  else if(/خارج نطاق|خارج التغطية|خارج قناع التغطية/.test(st)){brief='خارج التغطية';state='error';}
   else if(/قديم/.test(st)){brief='إطار قديم';state='error';}
   else if(/جار|جلب/.test(full+' '+st)){brief='تحميل';state='loading';}
   else if(/وصلت صور/.test(st)){brief='الإطار متاح';}
@@ -8547,7 +8628,7 @@ body.kh164-frame-ready:not(.kh161-model):not(.kh161-forecast):not(.kh161-radar-o
   else if(time){brief='إطار متاح';}
   chip.dataset.state=state;$('kh171FrameRow').dataset.state=state;chip.textContent=brief;chip.title=st;
   $('kh171FullCaption').textContent=full;
-  $('kh171FullStatus').textContent=st;
+  $('kh171FullStatus').textContent=status.textContent;
   $('kh171FullLegend').textContent=$('legendTitle')?.textContent||'';
   const c=$('kh149SourceCredit');if(c)$('kh171DetailsCredits').innerHTML=c.innerHTML;
  }
@@ -9043,5 +9124,11 @@ body.kh15-compare .kh167Range{margin:2px 0!important}
 @media(max-width:699px){body.kh15-compare #kh164ForecastBar{min-height:36px!important;padding:3px 5px!important}body.kh15-compare #kh164ForecastBar button{min-height:32px!important;font-size:11px!important;padding:4px!important}body.kh15-compare .kh167Brand strong{font-size:15px!important}body.kh15-compare .kh167Brand span{font-size:9px!important}body.kh15-compare .app footer{font-size:9px!important;margin:2px 5px!important;padding:4px!important}body.kh15-compare .app .mapwrap{height:clamp(160px,32svh,290px)!important}body.kh15-compare #kh154MapPanel .kh154Row{margin:2px 0!important}body.kh15-compare #kh154Status{font-size:10px!important}.kh15Quantity span{font-size:9px}.kh15Quantity strong{font-size:14px}}
 </style>
 <!-- KHABM 2000 TEST15: same-screen map, synchronized point rainfall, default observed cloud + precipitation. -->
+<style id="kh16-radar-clarity">
+.kh16-radar-image img.leaflet-tile{image-rendering:auto!important;}
+.kh161-place{font-weight:750;text-shadow:-1px -1px 0 #101a24,1px -1px 0 #101a24,-1px 1px 0 #101a24,1px 1px 0 #101a24,0 1px 4px #000!important;}
+.kh161-place.major{font-weight:900;}
+</style>
+<!-- KHABM test16: original radar palette and geometry preserved; increased compositing opacity; localized verified names. -->
 </body>
 </html>
